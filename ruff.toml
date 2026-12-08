@@ -1,0 +1,15 @@
+# Developer tooling only (not a runtime dependency).
+target-version = "py39"
+line-length = 100
+
+[lint]
+# Python 3.9 at runtime: keep typing.Optional / Union instead of `X | None`.
+ignore = ["UP007", "UP045"]
+extend-select = ["E501"]
+
+[lint.per-file-ignores]
+# Snell's starter files: left as shipped apart from the one `temperature` fix.
+"src/run.py" = ["RUF010", "E501"]
+"src/llm_client.py" = ["FURB167", "E501"]
+# Prompt lines are tested text and must not be re-wrapped.
+"src/prompts.py" = ["E501"]

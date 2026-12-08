@@ -28,6 +28,9 @@ MODELS = {
     SMART: "claude-sonnet-5",
 }
 
+#: Tiers whose model no longer accepts the `temperature` parameter.
+NO_TEMPERATURE_TIERS = frozenset({SMART})
+
 PRICE_PER_CALL = {
     FAST: 0.001,
     SMART: 0.010,
@@ -132,13 +135,18 @@ class AnthropicBackend:
     def complete(
         self, tier: str, system: str, prompt: str, max_tokens: int, temperature: float
     ) -> str:
-        message = self._client.messages.create(
-            model=MODELS[tier],
-            max_tokens=max_tokens,
-            temperature=temperature,
-            system=system or "You are a helpful assistant.",
-            messages=[{"role": "user", "content": prompt}],
-        )
+        kwargs = {
+            "model": MODELS[tier],
+            "max_tokens": max_tokens,
+            "system": system or "You are a helpful assistant.",
+            "messages": [{"role": "user", "content": prompt}],
+        }
+        # The smart-tier model rejects `temperature` with a 400
+        # ("temperature is deprecated for this model"), so only send it where
+        # it is still accepted. As shipped, every smart call failed 3 times.
+        if tier not in NO_TEMPERATURE_TIERS:
+            kwargs["temperature"] = temperature
+        message = self._client.messages.create(**kwargs)
         return "".join(
             block.text for block in message.content if getattr(block, "type", "") == "text"
         )
