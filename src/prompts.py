@@ -7,6 +7,8 @@ rebuilt from a log record.
 
 from __future__ import annotations
 
+import re
+
 from .docs import Chunk
 from .models import ThreadState, comment_list, new_state
 
@@ -21,6 +23,29 @@ def _clip(text: object, limit: int) -> str:
     """``text`` as a string, cut to ``limit`` characters with a marker when it was longer."""
     text = str(text)
     return text if len(text) <= limit else text[:limit] + _TRUNCATED
+
+
+# Thread text comes from strangers. Several threads share one prompt, so a thread
+# must not be able to close its own block, open a fake one, or imitate the
+# model's output format and so speak for another thread.
+_PROMPT_TAG = re.compile(r"<(/?(?:thread|case|excerpts?|sections)\b)", re.IGNORECASE)
+_BLOCK_HEADER = re.compile(r"^([ \t]*)===", re.MULTILINE)
+_ATTR_UNSAFE = re.compile(r'[<>"\r\n]')
+
+
+def _untrusted(text: object, limit: int) -> str:
+    """Clip thread text and defuse anything that imitates the prompt's own structure.
+
+    Only our structural tags and ``===`` header lines are touched, so ordinary
+    code and markup in a post reach the model unchanged.
+    """
+    text = _PROMPT_TAG.sub(r"&lt;\1", _clip(text, limit))
+    return _BLOCK_HEADER.sub(r"\1= = =", text)
+
+
+def _attr(value: object) -> str:
+    """A thread-supplied value that is safe inside an attribute or a ``[author]`` label."""
+    return _ATTR_UNSAFE.sub(" ", _clip(value, MAX_TITLE_CHARS)).replace("]", ")")
 
 
 SORT_SYSTEM = """You sort support-forum threads about the LangGraph library. For each thread decide the ONE thing the original asker needs, then who can supply it.
@@ -115,32 +140,37 @@ def render_thread(thread: dict, with_shape: bool, first_post_only: bool) -> str:
     router and the answerer should judge from.
     """
     comments = comment_list(thread)
-    attrs = f'id="{thread.get("id", "")}"'
+    attrs = f'id="{_attr(thread.get("id", ""))}"'
     if with_shape:
         shape = new_state(thread)
         attrs += (
             f' comments="{shape.n_comments}" authors="{shape.n_authors}"'
             f' last_comment_by_original_asker="{str(shape.last_by_asker).lower()}"'
         )
-    title = f"Title: {_clip(thread.get('title', ''), MAX_TITLE_CHARS)}"
+    title = f"Title: {_untrusted(thread.get('title', ''), MAX_TITLE_CHARS)}"
     if first_post_only:
-        body = _clip(comments[0].get("body", ""), MAX_BODY_CHARS) if comments else ""
+        body = _untrusted(comments[0].get("body", ""), MAX_BODY_CHARS) if comments else ""
     else:
         body = "\n".join(
-            f"[{c.get('author', '')}] {_clip(c.get('body', ''), MAX_BODY_CHARS)}" for c in comments
+            f"[{_attr(c.get('author', ''))}] {_untrusted(c.get('body', ''), MAX_BODY_CHARS)}"
+            for c in comments
         )
     return f"<thread {attrs}>\n{title}\n{body}\n</thread>"
 
 
 def sort_prompt(states: list[ThreadState]) -> str:
     """Prompt for one sort group: every thread in full, with its shape."""
-    blocks = "\n\n".join(render_thread(s.thread, with_shape=True, first_post_only=False) for s in states)
+    blocks = "\n\n".join(
+        render_thread(s.thread, with_shape=True, first_post_only=False) for s in states
+    )
     return blocks + "\n\nSort these threads."
 
 
 def route_prompt(states: list[ThreadState], index_text: str) -> str:
     """Prompt for one route group: the numbered section list, then first posts."""
-    blocks = "\n\n".join(render_thread(s.thread, with_shape=False, first_post_only=True) for s in states)
+    blocks = "\n\n".join(
+        render_thread(s.thread, with_shape=False, first_post_only=True) for s in states
+    )
     return "<sections>\n" + index_text + "\n</sections>\n\n" + blocks
 
 
@@ -156,7 +186,9 @@ def render_case(state: ThreadState, excerpts: list[Chunk]) -> str:
             + ". They may be everyday wording for something the docs name differently, "
             "or they may mean the subject is not documented. Judge which."
         )
-    return f'<case id="{state.id}">\n<excerpts>\n{shown}\n</excerpts>\n{thread}{note}\n</case>'
+    return (
+        f'<case id="{_attr(state.id)}">\n<excerpts>\n{shown}\n</excerpts>\n{thread}{note}\n</case>'
+    )
 
 
 def answer_prompt(cases: list[tuple[ThreadState, list[Chunk]]]) -> str:
@@ -172,5 +204,7 @@ def summary_prompt(state: ThreadState) -> str:
 
 def confirm_prompt(states: list[ThreadState]) -> str:
     """Prompt for one confirm group: every thread in full, no shape."""
-    blocks = "\n\n".join(render_thread(s.thread, with_shape=False, first_post_only=False) for s in states)
+    blocks = "\n\n".join(
+        render_thread(s.thread, with_shape=False, first_post_only=False) for s in states
+    )
     return blocks + "\n\nDecide each thread."
